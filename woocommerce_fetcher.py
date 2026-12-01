@@ -12,23 +12,17 @@ def safe_api_get(wcapi, endpoint, params=None, max_retries=3):
 
     for attempt in range(1, max_retries + 1):
         try:
-            # Optimisation 1 : wcapi utilise en interne la librairie requests.
-            # L'appel direct reste le même, mais la gestion réseau est sécurisée.
             response = wcapi.get(endpoint, params=params)
-
-            # Ralenti x10 : Pause de 5 secondes au lieu de 0.5 pour soulager le serveur
-            time.sleep(5.0)
             
             # Traitement explicite des codes HTTP
             if response.status_code == 200:
                 return response.json()
             elif response.status_code in (429, 500, 502, 503, 504):
-                # Backoff exponentiel sur erreurs serveurs/limitation
                 logger.warning(
                     f"Tentative {attempt}/{max_retries} - Erreur API {endpoint} : "
                     f"Code {response.status_code}. Attente..."
                 )
-                time.sleep((2 ** attempt) * 2) # Légèrement majoré pour laisser le serveur redescendre
+                time.sleep((2 ** attempt) * 2)
             else:
                 logger.error(f"Erreur fatale API {endpoint} (Code {response.status_code}): {response.text}")
                 return []
@@ -71,13 +65,11 @@ def fetch_all_products_with_variations(wcapi, lang="fr"):
         if not products:
             break
 
-        # Optimisation 2 : On ajoute tous les produits principaux d'un coup (plus rapide que append dans un for)
         all_products.extend(products)
 
         for product in products:
             if product.get("type") == "variable":
                 product_id = product.get("id")
-                # Optimisation 3 : Évaluation du nom parent une seule fois pour tout le lot de variations
                 parent_title = product.get("name") or product.get("title") or ""
                 parent_desc = product.get("description")
                 parent_short_desc = product.get("short_description")
@@ -108,11 +100,19 @@ def fetch_all_products_with_variations(wcapi, lang="fr"):
                         if not variation.get("images"):
                             variation["images"] = parent_images
 
-                    # Ajout par bloc optimisé
                     all_products.extend(variations)
+                    
+                    # Sécurité anti-boucle infinie sur les variations
+                    if len(variations) < 100:
+                        break
                     var_page += 1
 
         logger.info(f"-> Page {page} récupérée pour [{lang}] ({len(products)} produits principaux)")
+        
+        # Sécurité anti-boucle infinie sur les produits principaux
+        if len(products) < 100:
+            break
+            
         page += 1
 
     logger.info(f"Total produits & variations récupérés pour [{lang}] : {len(all_products)}")
