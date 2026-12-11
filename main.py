@@ -82,8 +82,9 @@ def _sync_url_map_csv(fr_products, dst_products, lang_code):
     csv_content = _build_url_map_csv(fr_products, dst_products, lang_code)
     upload_csv_to_gdrive(
         csv_content=csv_content,
-        target_filename=f"url_map_{lang_code}.csv",
+        target_filename="url_map.csv",
         folder_id=DEFAULT_URL_MAP_FOLDER_ID,
+        create_if_missing=False,
     )
 
 
