@@ -5,7 +5,7 @@ import os
 
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
+from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaIoBaseUpload
 
 DEFAULT_URL_MAP_FOLDER_ID = "1oQtSR0I-6DQSL5C6naBmx2Dv81hygigL"
 SCOPES = ["https://www.googleapis.com/auth/drive"]
@@ -33,6 +33,51 @@ def resolve_ads_service_account_json(
         f"Aucune clé Google Cloud trouvée dans les variables d'environnement "
         f"({primary_env_var}, {', '.join(fallback_env_vars)})."
     )
+
+
+def download_csv_from_gdrive(
+    target_filename: str = "url_map.csv",
+    folder_id: str = DEFAULT_URL_MAP_FOLDER_ID,
+    service_account_json_str: str | None = None,
+) -> str | None:
+    """
+    Télécharge le contenu texte d'un CSV existant dans le dossier Google Drive cible.
+    Retourne None si le fichier est absent ou vide.
+    """
+    raw_json = service_account_json_str or resolve_ads_service_account_json()
+    target_folder = folder_id or os.getenv("URL_MAP_DRIVE_FOLDER_ID") or DEFAULT_URL_MAP_FOLDER_ID
+    service = _build_drive_service(raw_json)
+
+    safe_filename = os.path.basename(target_filename).replace("'", "\\'")
+    query = f"'{target_folder}' in parents and name = '{safe_filename}' and trashed = false"
+
+    results = (
+        service.files()
+        .list(
+            q=query,
+            pageSize=1,
+            fields="files(id, name)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+        )
+        .execute()
+    )
+    items = results.get("files", [])
+    if not items:
+        return None
+
+    file_id = items[0]["id"]
+    request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
+    buf = io.BytesIO()
+    downloader = MediaIoBaseDownload(buf, request)
+    done = False
+    while not done:
+        _, done = downloader.next_chunk()
+
+    raw_bytes = buf.getvalue()
+    if not raw_bytes:
+        return ""
+    return raw_bytes.decode("utf-8-sig")
 
 
 def upload_feed_to_gdrive(file_path, folder_id, service_account_json_str):
