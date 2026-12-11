@@ -35,6 +35,7 @@ DOMAIN_CONFIG = {
 }
 
 URL_MAP_FILES = {
+    "fr_BE": "url_map.be",
     "de_DE": "url_map.de",
     "es_ES": "url_map.es",
     "it_IT": "url_map.it",
