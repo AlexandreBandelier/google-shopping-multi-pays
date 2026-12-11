@@ -87,10 +87,10 @@ def upload_csv_to_gdrive(
     target_filename: str = "url_map.csv",
     folder_id: str = DEFAULT_URL_MAP_FOLDER_ID,
     service_account_json_str: str | None = None,
-    create_if_missing: bool = True,
+    create_if_missing: bool = False,
 ):
     """
-    Téléverse ou met à jour un fichier CSV dans le dossier Google Drive cible
+    Met à jour un fichier CSV existant dans le dossier Google Drive cible ("KGI - URL Map")
     en utilisant la clé du projet Google Ads (ou une clé fournie explicitement).
     """
     raw_json = service_account_json_str or resolve_ads_service_account_json()
@@ -147,5 +147,7 @@ def upload_csv_to_gdrive(
         print(f"CSV '{safe_filename}' créé sur Drive (ID: {created_file.get('id')})")
     else:
         raise Exception(
-            f"Le fichier '{safe_filename}' n'existe pas encore dans le dossier Drive '{target_folder}'."
+            f"Le fichier '{safe_filename}' n'existe pas encore dans le dossier 'KGI - URL Map' ('{target_folder}').\n"
+            "Pour éviter les erreurs de quota du Compte de Service, veuillez créer/téléverser un fichier nommé "
+            f"'{safe_filename}' directement dans le dossier 'KGI - URL Map' sur Google Drive, puis relancez le workflow."
         )
