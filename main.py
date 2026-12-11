@@ -1,4 +1,5 @@
 # main.py
+import csv
 import io
 import json
 import logging
@@ -10,6 +11,7 @@ from googleapiclient.http import MediaIoBaseUpload
 from woocommerce import API
 
 from feed_processor import process_product_item
+from gdrive_uploader import DEFAULT_URL_MAP_FOLDER_ID, upload_csv_to_gdrive
 from reviews_fetcher import fetch_all_product_reviews, generate_reviews_xml
 from woocommerce_fetcher import fetch_all_products_with_variations
 
@@ -43,7 +45,46 @@ def cdata(value):
     if not value:
         return ""
     safe_val = str(value).replace("]]>", "]]&gt;")
-    return f"<![CDATA[^{safe_val}]]>".replace("^", "") # Garde le CDATA propre
+    return f"<![CDATA[^{safe_val}]]>".replace("^", "")  # Garde le CDATA propre
+
+
+def _build_url_map_csv(fr_products, dst_products, lang_code):
+    """Construit le CSV fr_url,lang,target_url à partir des produits déjà extraits."""
+    fr_by_sku = {}
+    for prod in fr_products:
+        sku = str(prod.get("mpn") or "").strip()
+        link = str(prod.get("link") or "").strip()
+        if sku and link and sku not in fr_by_sku:
+            fr_by_sku[sku] = link
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(["fr_url", "lang", "target_url"])
+
+    seen = set()
+    for prod in dst_products:
+        sku = str(prod.get("mpn") or "").strip()
+        dst_link = str(prod.get("link") or "").strip()
+        fr_link = fr_by_sku.get(sku, "")
+        if fr_link and dst_link:
+            row = (fr_link, lang_code, dst_link)
+            if row not in seen:
+                seen.add(row)
+                writer.writerow(list(row))
+
+    return buf.getvalue()
+
+
+def _sync_url_map_csv(fr_products, dst_products, lang_code):
+    """Envoie le CSV de correspondances d'URLs vers le dossier Drive dédié."""
+    if not fr_products or not dst_products:
+        return
+    csv_content = _build_url_map_csv(fr_products, dst_products, lang_code)
+    upload_csv_to_gdrive(
+        csv_content=csv_content,
+        target_filename=f"url_map_{lang_code}.csv",
+        folder_id=DEFAULT_URL_MAP_FOLDER_ID,
+    )
 
 
 def generate_rss_xml(cleaned_products, lang="fr_FR"):
@@ -73,7 +114,7 @@ def generate_rss_xml(cleaned_products, lang="fr_FR"):
     for prod in cleaned_products:
         buffer.write("      <item>\n")
         buffer.write(f'        <g:id>{prod["id"]}</g:id>\n')
-        
+
         # Injection de l'étiquette de flux pour Microsoft et Google Merchant Center
         buffer.write(f'        <g:feed_label>{feed_label}</g:feed_label>\n')
 
@@ -235,7 +276,7 @@ def main():
         target_domain = DOMAIN_CONFIG.get(target_lang, {}).get("domain", woo_url)
 
         logger.info(f"=== Début de l'extraction Matrix ({target_lang}) sur {target_domain} -> {filename} ===")
-        
+
         wcapi_target = API(
             url=target_domain,
             consumer_key=woo_ck,
@@ -259,6 +300,22 @@ def main():
 
             xml_content = generate_rss_xml(cleaned_products, lang=target_lang)
             upload_to_drive(xml_content, folder_id, target_filename=filename)
+
+            if target_lang != "fr_FR":
+                try:
+                    fr_domain = DOMAIN_CONFIG.get("fr_FR", {}).get("domain", woo_url)
+                    wcapi_fr = API(
+                        url=fr_domain,
+                        consumer_key=woo_ck,
+                        consumer_secret=woo_cs,
+                        version="wc/v3",
+                        timeout=60,
+                    )
+                    fr_raw = fetch_all_products_with_variations(wcapi_fr, lang="fr_FR")
+                    fr_cleaned = [process_product_item(item, lang="fr_FR") for item in fr_raw]
+                    _sync_url_map_csv(fr_cleaned, cleaned_products, target_lang)
+                except Exception as map_err:
+                    logger.warning(f"Export CSV url_map ignoré pour {target_lang} : {map_err}")
         except Exception as e:
             logger.error(
                 f"Erreur lors de l'extraction pour la langue {target_lang} : {e}"
@@ -268,12 +325,13 @@ def main():
 
     # CAS C : Exécution globale séquentielle
     logger.info("=== Exécution globale séquentielle (Toutes les langues) ===")
+    fr_cleaned_global = []
     for lang_code, config in DOMAIN_CONFIG.items():
         filename = config["file"]
         site_domain = config["domain"]
 
         logger.info(f"=== Début de l'extraction pour {lang_code.upper()} sur {site_domain} ===")
-        
+
         wcapi_site = API(
             url=site_domain,
             consumer_key=woo_ck,
@@ -287,8 +345,17 @@ def main():
             cleaned_products = [
                 process_product_item(item, lang=lang_code) for item in raw_products
             ]
+            if lang_code == "fr_FR":
+                fr_cleaned_global = cleaned_products
+
             xml_content = generate_rss_xml(cleaned_products, lang=lang_code)
             upload_to_drive(xml_content, folder_id, target_filename=filename)
+
+            if lang_code != "fr_FR" and fr_cleaned_global:
+                try:
+                    _sync_url_map_csv(fr_cleaned_global, cleaned_products, lang_code)
+                except Exception as map_err:
+                    logger.warning(f"Export CSV url_map ignoré pour {lang_code} : {map_err}")
         except Exception as e:
             logger.error(
                 f"Erreur lors du traitement de la langue {lang_code.upper()} : {e}"
