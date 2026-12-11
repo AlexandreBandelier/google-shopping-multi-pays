@@ -34,6 +34,15 @@ DOMAIN_CONFIG = {
     "en_GB": {"domain": "https://karate-gi.eu", "file": "Shopping Graph_feed_EU.xml"},
 }
 
+URL_MAP_FILES = {
+    "de_DE": "url_map.de",
+    "es_ES": "url_map.es",
+    "it_IT": "url_map.it",
+    "nl_NL": "url_map.nl",
+    "da_DK": "url_map.dk",
+    "en_GB": "url_map.en",
+}
+
 # Optimisation 1 : Structure constante pour les balises optionnelles
 OPTIONAL_TAGS_MAP = (
     ("g:size", "size", True),
@@ -101,11 +110,12 @@ def _build_url_map_csv(fr_products, dst_products, lang_code, existing_csv: str |
 
 
 def _sync_url_map_csv(fr_products, dst_products, lang_code):
-    """Accumule les correspondances d'URLs dans url_map.csv sur le dossier Drive dédié."""
-    if not fr_products or not dst_products:
+    """Envoie les correspondances d'URLs vers le fichier dédié à la langue dans Drive."""
+    target_filename = URL_MAP_FILES.get(lang_code)
+    if not target_filename or not fr_products or not dst_products:
         return
     existing_csv = download_csv_from_gdrive(
-        target_filename="url_map.csv",
+        target_filename=target_filename,
         folder_id=DEFAULT_URL_MAP_FOLDER_ID,
     )
     csv_content = _build_url_map_csv(
@@ -116,7 +126,7 @@ def _sync_url_map_csv(fr_products, dst_products, lang_code):
     )
     upload_csv_to_gdrive(
         csv_content=csv_content,
-        target_filename="url_map.csv",
+        target_filename=target_filename,
         folder_id=DEFAULT_URL_MAP_FOLDER_ID,
         create_if_missing=False,
     )
