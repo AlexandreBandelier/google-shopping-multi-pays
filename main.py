@@ -11,7 +11,11 @@ from googleapiclient.http import MediaIoBaseUpload
 from woocommerce import API
 
 from feed_processor import process_product_item
-from gdrive_uploader import DEFAULT_URL_MAP_FOLDER_ID, upload_csv_to_gdrive
+from gdrive_uploader import (
+    DEFAULT_URL_MAP_FOLDER_ID,
+    download_csv_from_gdrive,
+    upload_csv_to_gdrive,
+)
 from reviews_fetcher import fetch_all_product_reviews, generate_reviews_xml
 from woocommerce_fetcher import fetch_all_products_with_variations
 
@@ -48,8 +52,11 @@ def cdata(value):
     return f"<![CDATA[^{safe_val}]]>".replace("^", "")  # Garde le CDATA propre
 
 
-def _build_url_map_csv(fr_products, dst_products, lang_code):
-    """Construit le CSV fr_url,lang,target_url à partir des produits déjà extraits."""
+def _build_url_map_csv(fr_products, dst_products, lang_code, existing_csv: str | None = None):
+    """
+    Construit le CSV fr_url,lang,target_url en accumulant les autres langues
+    et en mettant à jour les correspondances de lang_code.
+    """
     fr_by_sku = {}
     for prod in fr_products:
         sku = str(prod.get("mpn") or "").strip()
@@ -57,29 +64,56 @@ def _build_url_map_csv(fr_products, dst_products, lang_code):
         if sku and link and sku not in fr_by_sku:
             fr_by_sku[sku] = link
 
-    buf = io.StringIO()
-    writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(["fr_url", "lang", "target_url"])
-
+    merged_rows = []
     seen = set()
+
+    # 1. Conserver les lignes des autres langues déjà présentes dans url_map.csv
+    if existing_csv:
+        reader = csv.DictReader(io.StringIO(existing_csv))
+        for r in reader:
+            old_fr = str(r.get("fr_url") or "").strip()
+            old_lang = str(r.get("lang") or "").strip()
+            old_target = str(r.get("target_url") or "").strip()
+            if old_fr and old_lang and old_target and old_lang != lang_code:
+                key = (old_fr, old_lang, old_target)
+                if key not in seen:
+                    seen.add(key)
+                    merged_rows.append(key)
+
+    # 2. Ajouter les lignes de la langue courante
     for prod in dst_products:
         sku = str(prod.get("mpn") or "").strip()
         dst_link = str(prod.get("link") or "").strip()
         fr_link = fr_by_sku.get(sku, "")
         if fr_link and dst_link:
-            row = (fr_link, lang_code, dst_link)
-            if row not in seen:
-                seen.add(row)
-                writer.writerow(list(row))
+            key = (fr_link, lang_code, dst_link)
+            if key not in seen:
+                seen.add(key)
+                merged_rows.append(key)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(["fr_url", "lang", "target_url"])
+    for row in merged_rows:
+        writer.writerow(list(row))
 
     return buf.getvalue()
 
 
 def _sync_url_map_csv(fr_products, dst_products, lang_code):
-    """Envoie le CSV de correspondances d'URLs vers le dossier Drive dédié."""
+    """Accumule les correspondances d'URLs dans url_map.csv sur le dossier Drive dédié."""
     if not fr_products or not dst_products:
         return
-    csv_content = _build_url_map_csv(fr_products, dst_products, lang_code)
+    existing_csv = download_csv_from_gdrive(
+        target_filename="url_map.csv",
+        folder_id=DEFAULT_URL_MAP_FOLDER_ID,
+    )
+    csv_content = _build_url_map_csv(
+        fr_products,
+        dst_products,
+        lang_code,
+        existing_csv=existing_csv,
+    )
     upload_csv_to_gdrive(
         csv_content=csv_content,
         target_filename="url_map.csv",
