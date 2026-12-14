@@ -3,20 +3,57 @@ name: Generate Google Shopping Feed
 on:
   schedule:
     - cron: '0 4 */5 * *'
-  workflow_dispatch: # Permet le lancement manuel depuis l'interface GitHub
+  workflow_dispatch:
 
 jobs:
-  generate-product-feeds:
-    name: Flux Produit - ${{ matrix.lang }}
+  extract-fr:
+    name: Flux Produit - fr_FR & Cache URL
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run FR feed & generate cache
+        env:
+          WOO_URL: ${{ secrets.WOO_URL }}
+          WOO_KEY: ${{ secrets.WOO_KEY }}
+          WOO_SECRET: ${{ secrets.WOO_SECRET }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          ADS_GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.ADS_GDRIVE_SERVICE_ACCOUNT_JSON }}
+          TARGET_LANG: 'fr_FR'
+          TARGET_FILE: 'Shopping Graph_feed.xml'
+        run: python main.py
+
+      - name: Upload FR URL cache artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-products-cache
+          path: fr_products_cache.json
+          retention-days: 1
+
+  extract-matrix:
+    name: Flux Produit & URL Map - ${{ matrix.lang }}
+    needs: extract-fr
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
-      fail-fast: false # Optimisation 2 : Si un pays échoue, les autres continuent
+      fail-fast: false
       max-parallel: 3
       matrix:
         include:
-          - lang: 'fr_FR'
-            file: 'Shopping Graph_feed.xml'
           - lang: 'fr_BE'
             file: 'Shopping Graph_feed_BE.xml'
           - lang: 'de_DE'
@@ -31,7 +68,6 @@ jobs:
             file: 'Shopping Graph_feed_DK.xml'
           - lang: 'en_GB'
             file: 'Shopping Graph_feed_EU.xml'
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,24 +75,29 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11' # Optimisation 3 : Python 3.11 pour des performances accrues
-          cache: 'pip'           # Optimisation 1 : Mise en cache pip pour accélérer le démarrage
+          python-version: '3.11'
+          cache: 'pip'
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run Feed Generation Script
+      - name: Download FR URL cache artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: fr-products-cache
+
+      - name: Run target language feed & sync url_map
         env:
           WOO_URL: ${{ secrets.WOO_URL }}
           WOO_KEY: ${{ secrets.WOO_KEY }}
           WOO_SECRET: ${{ secrets.WOO_SECRET }}
           GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
           GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          ADS_GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.ADS_GDRIVE_SERVICE_ACCOUNT_JSON }}
           TARGET_LANG: ${{ matrix.lang }}
           TARGET_FILE: ${{ matrix.file }}
-          ADS_GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.ADS_GDRIVE_SERVICE_ACCOUNT_JSON }}
         run: python main.py
 
   generate-reviews-feed:
