@@ -44,6 +44,8 @@ URL_MAP_FILES = {
     "en_GB": "url_map.en",
 }
 
+FR_CACHE_FILENAME = "fr_products_cache.json"
+
 # Optimisation 1 : Structure constante pour les balises optionnelles
 OPTIONAL_TAGS_MAP = (
     ("g:size", "size", True),
@@ -60,6 +62,34 @@ def cdata(value):
         return ""
     safe_val = str(value).replace("]]>", "]]&gt;")
     return f"<![CDATA[^{safe_val}]]>".replace("^", "")  # Garde le CDATA propre
+
+
+def _save_fr_url_cache(fr_products, filepath: str = FR_CACHE_FILENAME):
+    """Sauvegarde la liste minimale [{mpn, link}] des produits FR pour les autres jobs."""
+    compact = []
+    seen_mpn = set()
+    for prod in fr_products or []:
+        sku = str(prod.get("mpn") or "").strip()
+        link = str(prod.get("link") or "").strip()
+        if sku and link and sku not in seen_mpn:
+            seen_mpn.add(sku)
+            compact.append({"mpn": sku, "link": link})
+
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(compact, f, ensure_ascii=False)
+    logger.info(f"Cache FR sauvegardé dans '{filepath}' ({len(compact)} entrées mpn/link).")
+
+
+def _load_fr_url_cache(filepath: str = FR_CACHE_FILENAME) -> list:
+    """Charge le cache FR [{mpn, link}] s'il existe, sinon retourne une liste vide."""
+    if not os.path.exists(filepath):
+        return []
+    with open(filepath, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if isinstance(data, list):
+        logger.info(f"Cache FR chargé depuis '{filepath}' ({len(data)} entrées mpn/link).")
+        return data
+    return []
 
 
 def _build_url_map_csv(fr_products, dst_products, lang_code, existing_csv: str | None = None):
@@ -347,18 +377,22 @@ def main():
             xml_content = generate_rss_xml(cleaned_products, lang=target_lang)
             upload_to_drive(xml_content, folder_id, target_filename=filename)
 
-            if target_lang != "fr_FR":
+            if target_lang == "fr_FR":
+                _save_fr_url_cache(cleaned_products)
+            else:
                 try:
-                    fr_domain = DOMAIN_CONFIG.get("fr_FR", {}).get("domain", woo_url)
-                    wcapi_fr = API(
-                        url=fr_domain,
-                        consumer_key=woo_ck,
-                        consumer_secret=woo_cs,
-                        version="wc/v3",
-                        timeout=60,
-                    )
-                    fr_raw = fetch_all_products_with_variations(wcapi_fr, lang="fr_FR")
-                    fr_cleaned = [process_product_item(item, lang="fr_FR") for item in fr_raw]
+                    fr_cleaned = _load_fr_url_cache()
+                    if not fr_cleaned:
+                        fr_domain = DOMAIN_CONFIG.get("fr_FR", {}).get("domain", woo_url)
+                        wcapi_fr = API(
+                            url=fr_domain,
+                            consumer_key=woo_ck,
+                            consumer_secret=woo_cs,
+                            version="wc/v3",
+                            timeout=60,
+                        )
+                        fr_raw = fetch_all_products_with_variations(wcapi_fr, lang="fr_FR")
+                        fr_cleaned = [process_product_item(item, lang="fr_FR") for item in fr_raw]
                     _sync_url_map_csv(fr_cleaned, cleaned_products, target_lang)
                 except Exception as map_err:
                     logger.warning(f"Export CSV url_map ignoré pour {target_lang} : {map_err}")
@@ -393,6 +427,7 @@ def main():
             ]
             if lang_code == "fr_FR":
                 fr_cleaned_global = cleaned_products
+                _save_fr_url_cache(cleaned_products)
 
             xml_content = generate_rss_xml(cleaned_products, lang=lang_code)
             upload_to_drive(xml_content, folder_id, target_filename=filename)
