@@ -82,17 +82,49 @@ def _get_drive_service():
 
 
 def _find_drive_file_id(service, filename: str, folder_id: str) -> str | None:
-    """Recherche l'ID d'un fichier non supprimé dans un dossier Google Drive."""
+    """Recherche l'ID d'un fichier non supprimé dans un dossier Google Drive et logue un diagnostic."""
+    sa_email = getattr(service._http.credentials, "service_account_email", "inconnu")
+    logger.info(
+        f"Diagnostic Drive -> compte de service: {sa_email} | dossier: {folder_id} | cible: {filename}"
+    )
+
     query = (
         f"'{folder_id}' in parents and name = '{filename}' and trashed = false"
     )
     response = (
         service.files()
-        .list(q=query, spaces="drive", fields="files(id, name)")
+        .list(
+            q=query,
+            spaces="drive",
+            fields="files(id, name, mimeType, shortcutDetails)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+        )
         .execute()
     )
     files = response.get("files", [])
-    return files[0]["id"] if files else None
+    if files:
+        logger.info(f"Fichier trouvé par Drive API : {files[0]}")
+        return files[0]["id"]
+
+    debug_resp = (
+        service.files()
+        .list(
+            q=f"'{folder_id}' in parents and trashed = false",
+            spaces="drive",
+            pageSize=20,
+            fields="files(id, name, mimeType)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+        )
+        .execute()
+    )
+    visible_files = debug_resp.get("files", [])
+    logger.warning(
+        f"Aucun fichier '{filename}' trouvé dans '{folder_id}'. "
+        f"Fichiers visibles dans ce dossier par le compte de service : {visible_files}"
+    )
+    return None
 
 
 def _save_fr_url_cache(
@@ -115,9 +147,11 @@ def _save_fr_url_cache(
     file_id = _find_drive_file_id(service, filename, folder_id)
 
     if not file_id:
-        raise FileNotFoundError(
-            f"Le fichier '{filename}' est introuvable dans le dossier Drive '{folder_id}'."
+        logger.warning(
+            f"Le fichier '{filename}' est introuvable dans le dossier Drive '{folder_id}'. "
+            "Cache FR ignoré pour cette exécution (flux XML conservé)."
         )
+        return
 
     fh = io.BytesIO(payload)
     media = MediaIoBaseUpload(fh, mimetype="application/json", resumable=True)
