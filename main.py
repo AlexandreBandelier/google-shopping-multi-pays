@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import os
+from urllib.parse import urlparse
 
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
@@ -42,6 +43,16 @@ URL_MAP_FILES = {
     "nl_NL": "url_map.nl",
     "da_DK": "url_map.dk",
     "en_GB": "url_map.en",
+}
+
+URL_MAP_CATEGORIES_FILES = {
+    "fr_BE": "url_map_categories.be",
+    "de_DE": "url_map_categories.de",
+    "es_ES": "url_map_categories.es",
+    "it_IT": "url_map_categories.it",
+    "nl_NL": "url_map_categories.nl",
+    "da_DK": "url_map_categories.dk",
+    "en_GB": "url_map_categories.en",
 }
 
 FR_CACHE_FILENAME = "fr_products_cache.json"
@@ -260,6 +271,81 @@ def _sync_url_map_csv(fr_products, dst_products, lang_code):
         folder_id=DEFAULT_URL_MAP_FOLDER_ID,
         create_if_missing=False,
     )
+
+
+def _fetch_all_categories(wcapi, lang: str) -> list:
+    """Récupère toutes les catégories WooCommerce pour une langue donnée."""
+    categories = []
+    page = 1
+    wpml_lang = lang if lang == "fr_BE" else lang.split("_")[0]
+    while True:
+        resp = wcapi.get(
+            "products/categories",
+            params={"per_page": 100, "page": page, "lang": wpml_lang, "hide_empty": False},
+        )
+        if resp.status_code != 200:
+            logger.warning(
+                f"Erreur récupération catégories ({lang}, page {page}) : HTTP {resp.status_code}"
+            )
+            break
+        batch = resp.json()
+        if not isinstance(batch, list) or not batch:
+            break
+        categories.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    return categories
+
+
+def _extract_category_slug(cat: dict) -> str:
+    """Extrait le slug d'une catégorie depuis son champ slug ou son permalink."""
+    slug = str(cat.get("slug") or "").strip().lower()
+    if slug:
+        return slug
+    path = urlparse(str(cat.get("permalink") or "")).path.strip("/")
+    parts = [p.strip().lower() for p in path.split("/") if p.strip()]
+    return parts[-1] if parts else ""
+
+
+def _sync_url_map_categories_csv(fr_categories, dst_categories, lang_code):
+    """Envoie les correspondances d'URLs de catégories vers url_map_categories.<ext> dans Drive."""
+    target_filename = URL_MAP_CATEGORIES_FILES.get(lang_code)
+    if not target_filename or not fr_categories or not dst_categories:
+        return
+
+    dst_by_slug = {}
+    for cat in dst_categories:
+        dst_link = str(cat.get("permalink") or "").strip()
+        sl = _extract_category_slug(cat)
+        if sl and dst_link and sl not in dst_by_slug:
+            dst_by_slug[sl] = dst_link
+
+    rows = []
+    seen = set()
+    for fr_cat in fr_categories:
+        fr_link = str(fr_cat.get("permalink") or "").strip()
+        fr_sl = _extract_category_slug(fr_cat)
+        dst_link = dst_by_slug.get(fr_sl, "")
+        if fr_link and dst_link:
+            key = (fr_link, lang_code, dst_link)
+            if key not in seen:
+                seen.add(key)
+                rows.append(key)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(["fr_url", "lang", "target_url"])
+    for row in rows:
+        writer.writerow(list(row))
+
+    upload_csv_to_gdrive(
+        csv_content=buf.getvalue(),
+        target_filename=target_filename,
+        folder_id=DEFAULT_URL_MAP_FOLDER_ID,
+        create_if_missing=False,
+    )
+    logger.info(f"Fichier {target_filename} mis à jour ({len(rows)} catégories).")
 
 
 def generate_rss_xml(cleaned_products, lang="fr_FR"):
@@ -481,18 +567,22 @@ def main():
             else:
                 try:
                     fr_cleaned = _load_fr_url_cache()
+                    fr_domain = DOMAIN_CONFIG.get("fr_FR", {}).get("domain", woo_url)
+                    wcapi_fr = API(
+                        url=fr_domain,
+                        consumer_key=woo_ck,
+                        consumer_secret=woo_cs,
+                        version="wc/v3",
+                        timeout=60,
+                    )
                     if not fr_cleaned:
-                        fr_domain = DOMAIN_CONFIG.get("fr_FR", {}).get("domain", woo_url)
-                        wcapi_fr = API(
-                            url=fr_domain,
-                            consumer_key=woo_ck,
-                            consumer_secret=woo_cs,
-                            version="wc/v3",
-                            timeout=60,
-                        )
                         fr_raw = fetch_all_products_with_variations(wcapi_fr, lang="fr_FR")
                         fr_cleaned = [process_product_item(item, lang="fr_FR") for item in fr_raw]
                     _sync_url_map_csv(fr_cleaned, cleaned_products, target_lang)
+
+                    fr_categories = _fetch_all_categories(wcapi_fr, "fr_FR")
+                    dst_categories = _fetch_all_categories(wcapi_target, target_lang)
+                    _sync_url_map_categories_csv(fr_categories, dst_categories, target_lang)
                 except Exception as map_err:
                     logger.warning(f"Export CSV url_map ignoré pour {target_lang} : {map_err}")
         except Exception as e:
@@ -505,6 +595,7 @@ def main():
     # CAS C : Exécution globale séquentielle
     logger.info("=== Exécution globale séquentielle (Toutes les langues) ===")
     fr_cleaned_global = []
+    fr_categories_global = []
     for lang_code, config in DOMAIN_CONFIG.items():
         filename = config["file"]
         site_domain = config["domain"]
@@ -526,6 +617,7 @@ def main():
             ]
             if lang_code == "fr_FR":
                 fr_cleaned_global = cleaned_products
+                fr_categories_global = _fetch_all_categories(wcapi_site, "fr_FR")
                 _save_fr_url_cache(cleaned_products)
 
             xml_content = generate_rss_xml(cleaned_products, lang=lang_code)
@@ -534,6 +626,11 @@ def main():
             if lang_code != "fr_FR" and fr_cleaned_global:
                 try:
                     _sync_url_map_csv(fr_cleaned_global, cleaned_products, lang_code)
+                    if fr_categories_global:
+                        dst_categories = _fetch_all_categories(wcapi_site, lang_code)
+                        _sync_url_map_categories_csv(
+                            fr_categories_global, dst_categories, lang_code
+                        )
                 except Exception as map_err:
                     logger.warning(f"Export CSV url_map ignoré pour {lang_code} : {map_err}")
         except Exception as e:
