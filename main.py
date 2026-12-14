@@ -7,7 +7,7 @@ import os
 
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseUpload
+from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 from woocommerce import API
 
 from feed_processor import process_product_item
@@ -45,6 +45,7 @@ URL_MAP_FILES = {
 }
 
 FR_CACHE_FILENAME = "fr_products_cache.json"
+FR_CACHE_FOLDER_ID = "1V-UwrdQ0uPoHrXK3fiPqZsZ2e_iQOBF1"
 
 # Optimisation 1 : Structure constante pour les balises optionnelles
 OPTIONAL_TAGS_MAP = (
@@ -64,8 +65,42 @@ def cdata(value):
     return f"<![CDATA[^{safe_val}]]>".replace("^", "")  # Garde le CDATA propre
 
 
-def _save_fr_url_cache(fr_products, filepath: str = FR_CACHE_FILENAME):
-    """Sauvegarde la liste minimale [{mpn, link}] des produits FR pour les autres jobs."""
+def _get_drive_service():
+    """Initialise le client Google Drive à partir des variables d'environnement."""
+    credentials_json = (
+        os.getenv("GDRIVE_SERVICE_ACCOUNT_JSON")
+        or os.getenv("ADS_GDRIVE_SERVICE_ACCOUNT_JSON")
+    )
+    if not credentials_json:
+        raise ValueError("Secret Google Drive manquant pour le cache FR.")
+
+    info = json.loads(credentials_json)
+    creds = Credentials.from_service_account_info(
+        info, scopes=["https://www.googleapis.com/auth/drive"]
+    )
+    return build("drive", "v3", credentials=creds)
+
+
+def _find_drive_file_id(service, filename: str, folder_id: str) -> str | None:
+    """Recherche l'ID d'un fichier non supprimé dans un dossier Google Drive."""
+    query = (
+        f"'{folder_id}' in parents and name = '{filename}' and trashed = false"
+    )
+    response = (
+        service.files()
+        .list(q=query, spaces="drive", fields="files(id, name)")
+        .execute()
+    )
+    files = response.get("files", [])
+    return files[0]["id"] if files else None
+
+
+def _save_fr_url_cache(
+    fr_products,
+    filename: str = FR_CACHE_FILENAME,
+    folder_id: str = FR_CACHE_FOLDER_ID,
+):
+    """Met à jour fr_products_cache.json dans Google Drive avec la liste [{mpn, link}]."""
     compact = []
     seen_mpn = set()
     for prod in fr_products or []:
@@ -75,19 +110,49 @@ def _save_fr_url_cache(fr_products, filepath: str = FR_CACHE_FILENAME):
             seen_mpn.add(sku)
             compact.append({"mpn": sku, "link": link})
 
-    with open(filepath, "w", encoding="utf-8") as f:
-        json.dump(compact, f, ensure_ascii=False)
-    logger.info(f"Cache FR sauvegardé dans '{filepath}' ({len(compact)} entrées mpn/link).")
+    payload = json.dumps(compact, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    service = _get_drive_service()
+    file_id = _find_drive_file_id(service, filename, folder_id)
+
+    if not file_id:
+        raise FileNotFoundError(
+            f"Le fichier '{filename}' est introuvable dans le dossier Drive '{folder_id}'."
+        )
+
+    fh = io.BytesIO(payload)
+    media = MediaIoBaseUpload(fh, mimetype="application/json", resumable=True)
+    service.files().update(fileId=file_id, media_body=media).execute()
+    logger.info(
+        f"Cache FR mis à jour sur Google Drive ({filename} - ID: {file_id}, {len(compact)} entrées)."
+    )
 
 
-def _load_fr_url_cache(filepath: str = FR_CACHE_FILENAME) -> list:
-    """Charge le cache FR [{mpn, link}] s'il existe, sinon retourne une liste vide."""
-    if not os.path.exists(filepath):
+def _load_fr_url_cache(
+    filename: str = FR_CACHE_FILENAME,
+    folder_id: str = FR_CACHE_FOLDER_ID,
+) -> list:
+    """Télécharge et charge le cache FR [{mpn, link}] depuis Google Drive."""
+    service = _get_drive_service()
+    file_id = _find_drive_file_id(service, filename, folder_id)
+    if not file_id:
         return []
-    with open(filepath, "r", encoding="utf-8") as f:
-        data = json.load(f)
+
+    request = service.files().get_media(fileId=file_id)
+    fh = io.BytesIO()
+    downloader = MediaIoBaseDownload(fh, request)
+    done = False
+    while not done:
+        _, done = downloader.next_chunk()
+
+    raw_text = fh.getvalue().decode("utf-8").strip()
+    if not raw_text:
+        return []
+
+    data = json.loads(raw_text)
     if isinstance(data, list):
-        logger.info(f"Cache FR chargé depuis '{filepath}' ({len(data)} entrées mpn/link).")
+        logger.info(
+            f"Cache FR chargé depuis Google Drive ({filename} - ID: {file_id}, {len(data)} entrées)."
+        )
         return data
     return []
 
