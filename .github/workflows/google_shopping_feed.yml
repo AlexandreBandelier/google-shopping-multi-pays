@@ -37,13 +37,6 @@ jobs:
           TARGET_FILE: 'Shopping Graph_feed.xml'
         run: python main.py
 
-      - name: Upload FR URL cache artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: fr-products-cache
-          path: fr_products_cache.json
-          retention-days: 1
-
   extract-matrix:
     name: Flux Produit & URL Map - ${{ matrix.lang }}
     needs: extract-fr
@@ -82,11 +75,6 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-
-      - name: Download FR URL cache artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: fr-products-cache
 
       - name: Run target language feed & sync url_map
         env:
