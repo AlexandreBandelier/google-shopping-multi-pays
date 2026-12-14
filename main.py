@@ -46,13 +46,13 @@ URL_MAP_FILES = {
 }
 
 URL_MAP_CATEGORIES_FILES = {
-    "fr_BE": "url_map_categories.be",
-    "de_DE": "url_map_categories.de",
-    "es_ES": "url_map_categories.es",
-    "it_IT": "url_map_categories.it",
-    "nl_NL": "url_map_categories.nl",
-    "da_DK": "url_map_categories.dk",
-    "en_GB": "url_map_categories.en",
+    "fr_BE": "url_map_categories.be.csv",
+    "de_DE": "url_map_categories.de.csv",
+    "es_ES": "url_map_categories.es.csv",
+    "it_IT": "url_map_categories.it.csv",
+    "nl_NL": "url_map_categories.nl.csv",
+    "da_DK": "url_map_categories.dk.csv",
+    "en_GB": "url_map_categories.en.csv",
 }
 
 FR_CACHE_FILENAME = "fr_products_cache.json"
