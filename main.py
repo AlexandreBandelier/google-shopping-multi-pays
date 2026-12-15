@@ -308,22 +308,46 @@ def _extract_category_slug(cat: dict) -> str:
     return parts[-1] if parts else ""
 
 
-def _sync_url_map_categories_csv(fr_categories, dst_categories, lang_code):
+def _sync_url_map_categories_csv(
+    fr_categories,
+    dst_categories,
+    lang_code,
+    fr_raw_products=None,
+    dst_raw_products=None,
+):
     """Envoie les correspondances d'URLs de catégories vers url_map_categories.<ext> dans Drive."""
     target_filename = URL_MAP_CATEGORIES_FILES.get(lang_code)
-    if not target_filename or not fr_categories or not dst_categories:
+    if not target_filename:
         return
 
+    logger.info(
+        f"Diagnostic catégories [{lang_code}] -> FR: {len(fr_categories or [])} | Cible: {len(dst_categories or [])}"
+    )
+    if fr_categories:
+        logger.info(
+            f"Exemples catégories FR : {[(c.get('id'), c.get('slug'), c.get('permalink')) for c in fr_categories[:3]]}"
+        )
+    if dst_categories:
+        logger.info(
+            f"Exemples catégories [{lang_code}] : {[(c.get('id'), c.get('slug'), c.get('permalink')) for c in dst_categories[:3]]}"
+        )
+
     dst_by_slug = {}
-    for cat in dst_categories:
+    dst_by_id = {}
+    for cat in dst_categories or []:
         dst_link = str(cat.get("permalink") or "").strip()
+        cid = cat.get("id")
+        if cid is not None and dst_link:
+            dst_by_id[str(cid)] = dst_link
         sl = _extract_category_slug(cat)
         if sl and dst_link and sl not in dst_by_slug:
             dst_by_slug[sl] = dst_link
 
     rows = []
     seen = set()
-    for fr_cat in fr_categories:
+
+    # 1. Correspondance directe par slug
+    for fr_cat in fr_categories or []:
         fr_link = str(fr_cat.get("permalink") or "").strip()
         fr_sl = _extract_category_slug(fr_cat)
         dst_link = dst_by_slug.get(fr_sl, "")
@@ -332,6 +356,43 @@ def _sync_url_map_categories_csv(fr_categories, dst_categories, lang_code):
             if key not in seen:
                 seen.add(key)
                 rows.append(key)
+
+    # 2. Repli via les catégories des produits partageant le même SKU si les slugs sont traduits
+    if not rows and fr_raw_products and dst_raw_products:
+        fr_cats_by_id = {
+            str(c.get("id")): str(c.get("permalink") or "").strip()
+            for c in (fr_categories or [])
+            if c.get("id") is not None and str(c.get("permalink") or "").strip()
+        }
+        fr_sku_to_cat_urls = {}
+        for prod in fr_raw_products:
+            sku = str(prod.get("sku") or "").strip()
+            if not sku:
+                continue
+            urls = []
+            for c in prod.get("categories") or []:
+                cid = str(c.get("id") or "")
+                c_url = fr_cats_by_id.get(cid) or str(c.get("permalink") or "").strip()
+                if c_url:
+                    urls.append(c_url)
+            if urls:
+                fr_sku_to_cat_urls[sku] = urls
+
+        for prod in dst_raw_products:
+            sku = str(prod.get("sku") or "").strip()
+            if not sku or sku not in fr_sku_to_cat_urls:
+                continue
+            dst_urls = []
+            for c in prod.get("categories") or []:
+                cid = str(c.get("id") or "")
+                c_url = dst_by_id.get(cid) or str(c.get("permalink") or "").strip()
+                if c_url:
+                    dst_urls.append(c_url)
+            for fr_url, dst_url in zip(fr_sku_to_cat_urls[sku], dst_urls):
+                key = (fr_url, lang_code, dst_url)
+                if key not in seen:
+                    seen.add(key)
+                    rows.append(key)
 
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
@@ -575,6 +636,7 @@ def main():
                         version="wc/v3",
                         timeout=60,
                     )
+                    fr_raw = []
                     if not fr_cleaned:
                         fr_raw = fetch_all_products_with_variations(wcapi_fr, lang="fr_FR")
                         fr_cleaned = [process_product_item(item, lang="fr_FR") for item in fr_raw]
@@ -582,7 +644,15 @@ def main():
 
                     fr_categories = _fetch_all_categories(wcapi_fr, "fr_FR")
                     dst_categories = _fetch_all_categories(wcapi_target, target_lang)
-                    _sync_url_map_categories_csv(fr_categories, dst_categories, target_lang)
+                    if not fr_raw and (not fr_categories or not dst_categories):
+                        fr_raw = fetch_all_products_with_variations(wcapi_fr, lang="fr_FR")
+                    _sync_url_map_categories_csv(
+                        fr_categories,
+                        dst_categories,
+                        target_lang,
+                        fr_raw_products=fr_raw,
+                        dst_raw_products=raw_products,
+                    )
                 except Exception as map_err:
                     logger.warning(f"Export CSV url_map ignoré pour {target_lang} : {map_err}")
         except Exception as e:
@@ -595,6 +665,7 @@ def main():
     # CAS C : Exécution globale séquentielle
     logger.info("=== Exécution globale séquentielle (Toutes les langues) ===")
     fr_cleaned_global = []
+    fr_raw_global = []
     fr_categories_global = []
     for lang_code, config in DOMAIN_CONFIG.items():
         filename = config["file"]
@@ -617,6 +688,7 @@ def main():
             ]
             if lang_code == "fr_FR":
                 fr_cleaned_global = cleaned_products
+                fr_raw_global = raw_products
                 fr_categories_global = _fetch_all_categories(wcapi_site, "fr_FR")
                 _save_fr_url_cache(cleaned_products)
 
@@ -629,7 +701,11 @@ def main():
                     if fr_categories_global:
                         dst_categories = _fetch_all_categories(wcapi_site, lang_code)
                         _sync_url_map_categories_csv(
-                            fr_categories_global, dst_categories, lang_code
+                            fr_categories_global,
+                            dst_categories,
+                            lang_code,
+                            fr_raw_products=fr_raw_global,
+                            dst_raw_products=raw_products,
                         )
                 except Exception as map_err:
                     logger.warning(f"Export CSV url_map ignoré pour {lang_code} : {map_err}")
